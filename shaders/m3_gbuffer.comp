@@ -1,0 +1,183 @@
+// Horizon Launcher M3 prototype (original code, MIT).
+// G-buffer pass: one primary 3D-DDA ray per pixel through the voxel scene.
+// Writes albedo/roughness, normal/metallic, view-space depth, world position and
+// a shaded HDR scene colour. The DDA mirrors shaders/voxel_sun_shadow.comp and
+// engine/crates/horizon-voxel-probe/src/lib.rs (same integer grid, float32 steps,
+// leaving the volume = sky).
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0, rgba16f) writeonly uniform image2D g_albedo;
+layout(set = 0, binding = 1, rgba16f) writeonly uniform image2D g_normal;
+layout(set = 0, binding = 2, r32f) writeonly uniform image2D g_depth;
+layout(set = 0, binding = 3, rgba16f) writeonly uniform image2D g_position;
+layout(set = 0, binding = 4, rgba16f) writeonly uniform image2D g_color;
+layout(set = 0, binding = 5) readonly buffer Occ { uint occ[]; } occupancy;
+
+layout(push_constant) uniform Push {
+    vec4 cam_pos_tan;   // xyz camera position, w tan(fov/2)
+    vec4 cam_forward;   // xyz forward, w aspect
+    vec4 cam_right;     // xyz right, w unused
+    vec4 cam_up;        // xyz up, w unused
+    ivec4 grid_steps;   // xyz voxel grid size, w max DDA steps
+} pc;
+
+const float FAR_DEPTH = 1000.0;
+
+uint occ_at(ivec3 v) {
+    ivec3 s = pc.grid_steps.xyz;
+    return occupancy.occ[uint((v.z * s.y + v.y) * s.x + v.x)];
+}
+
+// Amanatides & Woo DDA. Returns true on an opaque voxel hit.
+bool trace_dda(vec3 origin, vec3 dir, float max_dist,
+               out ivec3 hit_voxel, out vec3 hit_normal, out float hit_t) {
+    ivec3 size = pc.grid_steps.xyz;
+    hit_voxel = ivec3(0);
+    hit_normal = vec3(0.0, 1.0, 0.0);
+    hit_t = 0.0;
+    ivec3 voxel = ivec3(floor(origin));
+    if (any(lessThan(voxel, ivec3(0))) || any(greaterThanEqual(voxel, size))) {
+        return false;
+    }
+    if (occ_at(voxel) != 0u) {
+        hit_voxel = voxel;
+        hit_normal = -sign(dir);
+        return true;
+    }
+    ivec3 step_v = ivec3(sign(dir));
+    vec3 t_max = vec3(1e30);
+    vec3 t_delta = vec3(1e30);
+    if (dir.x != 0.0) {
+        float b = step_v.x > 0 ? float(voxel.x + 1) : float(voxel.x);
+        t_max.x = (b - origin.x) / dir.x;
+        t_delta.x = abs(float(step_v.x) / dir.x);
+    }
+    if (dir.y != 0.0) {
+        float b = step_v.y > 0 ? float(voxel.y + 1) : float(voxel.y);
+        t_max.y = (b - origin.y) / dir.y;
+        t_delta.y = abs(float(step_v.y) / dir.y);
+    }
+    if (dir.z != 0.0) {
+        float b = step_v.z > 0 ? float(voxel.z + 1) : float(voxel.z);
+        t_max.z = (b - origin.z) / dir.z;
+        t_delta.z = abs(float(step_v.z) / dir.z);
+    }
+    for (int i = 0; i < pc.grid_steps.w; i++) {
+        float t;
+        int axis;
+        if (t_max.x <= t_max.y && t_max.x <= t_max.z) {
+            axis = 0; t = t_max.x;
+        } else if (t_max.y <= t_max.z) {
+            axis = 1; t = t_max.y;
+        } else {
+            axis = 2; t = t_max.z;
+        }
+        if (!(t <= max_dist)) break; // also breaks on inf/nan escape
+        if (axis == 0) { voxel.x += step_v.x; t_max.x += t_delta.x; }
+        else if (axis == 1) { voxel.y += step_v.y; t_max.y += t_delta.y; }
+        else { voxel.z += step_v.z; t_max.z += t_delta.z; }
+        if (any(lessThan(voxel, ivec3(0))) || any(greaterThanEqual(voxel, size))) break;
+        if (occ_at(voxel) != 0u) {
+            hit_voxel = voxel;
+            hit_normal = vec3(0.0);
+            hit_normal[axis] = -float(step_v[axis]);
+            hit_t = t;
+            return true;
+        }
+    }
+    return false;
+}
+
+void scene_material(ivec3 v, out vec3 albedo, out float roughness, out float metallic) {
+    if (v.y < 2) {
+        // Floor: a wet/dry patch pattern drives both albedo and roughness so the
+        // SSR/voxel reflections have something to bite on.
+        float pattern = sin(float(v.x) * 0.55) + cos(float(v.z) * 0.75) + 0.35 * sin(float(v.x + v.z) * 0.23);
+        float wet = smoothstep(-0.15, 0.55, pattern);
+        albedo = mix(vec3(0.20, 0.17, 0.14), vec3(0.055, 0.065, 0.075), wet);
+        roughness = mix(0.85, 0.06, wet);
+        metallic = 0.0;
+    } else if (v.x >= 20) {
+        float mortar = step(0.82, fract(float(v.y) * 0.7)) + step(0.82, fract(float(v.z) * 0.7));
+        albedo = mix(vec3(0.30, 0.14, 0.09), vec3(0.48, 0.27, 0.17), clamp(1.0 - mortar * 0.8, 0.0, 1.0));
+        roughness = 0.55;
+        metallic = 0.0;
+    } else {
+        albedo = vec3(0.62, 0.42, 0.14);
+        roughness = 0.18;
+        metallic = 0.9;
+    }
+}
+
+vec3 sky_color(vec3 d) {
+    float h = clamp(d.y * 0.5 + 0.5, 0.0, 1.0);
+    vec3 c = mix(vec3(0.025, 0.035, 0.055), vec3(0.28, 0.42, 0.62), h);
+    float sun = max(dot(normalize(d), normalize(vec3(-0.5, 1.0, 0.2))), 0.0);
+    c += vec3(1.0, 0.6, 0.25) * pow(sun, 96.0) * 1.5;
+    return c;
+}
+
+vec3 shade(vec3 p, vec3 n, vec3 albedo, float roughness, float metallic) {
+    vec3 L = normalize(vec3(-0.5, 1.0, 0.2));
+    float ndl = max(dot(n, L), 0.0);
+    vec3 sun = vec3(1.35, 1.10, 0.82) * ndl;
+    vec3 amb = mix(vec3(0.04, 0.05, 0.07), vec3(0.24, 0.30, 0.42), n.y * 0.5 + 0.5);
+    vec3 diffuse = albedo * (sun + amb);
+    vec3 V = normalize(pc.cam_pos_tan.xyz - p);
+    vec3 H = normalize(V + L);
+    float spec_power = mix(8.0, 320.0, 1.0 - roughness);
+    float spec = pow(max(dot(n, H), 0.0), spec_power) * (1.0 - roughness * 0.6);
+    vec3 f0 = mix(vec3(0.04), albedo, metallic);
+    vec3 env = sky_color(reflect(-V, n)) * (0.12 + 0.88 * (1.0 - roughness)) * (0.25 + metallic);
+    return diffuse * (1.0 - metallic) + f0 * spec * ndl * 2.5 + f0 * env;
+}
+
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(g_albedo);
+    if (any(greaterThanEqual(px, size))) return;
+
+    vec2 uv = (vec2(px) + 0.5) / vec2(size);
+    // Vulkan storage-image row 0 is the top row; flip Y so +Y in NDC points up.
+    vec2 ndc = vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    float tan_half = pc.cam_pos_tan.w;
+    float aspect = pc.cam_forward.w;
+    vec3 dir = normalize(pc.cam_forward.xyz
+        + pc.cam_right.xyz * (ndc.x * tan_half * aspect)
+        + pc.cam_up.xyz * (ndc.y * tan_half));
+
+    ivec3 voxel;
+    vec3 normal;
+    float t;
+    bool hit = trace_dda(pc.cam_pos_tan.xyz, dir, 96.0, voxel, normal, t);
+
+    vec3 albedo;
+    float roughness;
+    float metallic;
+    vec3 world;
+    vec3 color;
+    float depth;
+    if (hit) {
+        world = pc.cam_pos_tan.xyz + dir * t;
+        scene_material(voxel, albedo, roughness, metallic);
+        color = shade(world, normal, albedo, roughness, metallic);
+        depth = max(dot(world - pc.cam_pos_tan.xyz, pc.cam_forward.xyz), 0.001);
+    } else {
+        world = pc.cam_pos_tan.xyz + dir * 96.0;
+        albedo = vec3(0.0);
+        roughness = 1.0;
+        metallic = 0.0;
+        color = sky_color(dir);
+        depth = FAR_DEPTH;
+        normal = vec3(0.0, 1.0, 0.0);
+    }
+    float material_id = hit ? (voxel.y < 2 ? 1.0 : (voxel.x >= 20 ? 2.0 : 3.0)) : 0.0;
+
+    imageStore(g_albedo, px, vec4(albedo, roughness));
+    imageStore(g_normal, px, vec4(normal, metallic));
+    imageStore(g_depth, px, vec4(depth));
+    imageStore(g_position, px, vec4(world, material_id));
+    imageStore(g_color, px, vec4(color, hit ? 1.0 : 0.0));
+}

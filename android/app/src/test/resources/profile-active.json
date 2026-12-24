@@ -1,0 +1,25 @@
+{
+  "id": "0123456789abcdef0123456789abcdef",
+  "name": "HorizonTest",
+  "skins": [
+    {
+      "id": "inactive-skin",
+      "state": "INACTIVE",
+      "url": "https://textures.minecraft.net/texture/inactive",
+      "variant": "CLASSIC"
+    },
+    {
+      "id": "active-skin",
+      "state": "ACTIVE",
+      "url": "https://textures.minecraft.net/texture/skin-test",
+      "variant": "SLIM"
+    }
+  ],
+  "capes": [
+    {
+      "id": "active-cape",
+      "state": "ACTIVE",
+      "url": "https://textures.minecraft.net/texture/cape-test"
+    }
+  ]
+}

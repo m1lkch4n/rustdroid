@@ -1,0 +1,20 @@
+[package]
+name = "horizon-vulkan-layer"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "M2 raw Vulkan (ash): Android ANativeWindow swapchain and compute DDA, with offscreen FP16 probe"
+build = "build.rs"
+
+[lib]
+name = "horizon_gpu"
+crate-type = ["rlib", "cdylib", "staticlib"]
+
+[dependencies]
+ash = { version = "0.38", default-features = false, features = ["std", "debug", "linked"] }
+horizon-voxel-probe = { path = "../horizon-voxel-probe" }
+
+[profile.release]
+debug = false
+
+[workspace]

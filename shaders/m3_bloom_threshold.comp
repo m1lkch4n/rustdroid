@@ -1,0 +1,27 @@
+// Horizon Launcher M3 prototype (original code, MIT), after Granite's
+// assets/shaders/post/bloom_threshold.comp (MIT, Themaister/Granite). The kernel
+// shape is kept; the soft-knee threshold and bindings are adapted for this
+// prototype. See third_party/granite and THIRD_PARTY_NOTICES.
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D uHdr;
+layout(set = 0, binding = 1, rgba16f) writeonly uniform image2D uOutput;
+
+layout(push_constant) uniform Push {
+    ivec2 out_size;
+    ivec2 in_size;
+    float threshold;
+    float pad;
+} pc;
+
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(px, pc.out_size))) return;
+    vec2 uv = (vec2(px) + 0.5) / vec2(pc.out_size);
+    vec3 color = textureLod(uHdr, uv, 0.0).rgb;
+    float luminance = max(max(color.x, color.y), color.z) + 1e-4;
+    float contribution = max(luminance - pc.threshold, 0.0) / luminance;
+    imageStore(uOutput, px, vec4(color * contribution, 1.0));
+}

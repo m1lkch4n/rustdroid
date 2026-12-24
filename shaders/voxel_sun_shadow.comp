@@ -1,0 +1,101 @@
+// Horizon Launcher — M1b Vulkan compute probe (original code, MIT).
+// One sun-shadow ray per invocation via 3D DDA (Amanatides & Woo) over a
+// dense R32_UINT occupancy buffer (0 = empty, non-zero = opaque block id).
+// Mirrors engine/crates/horizon-voxel-probe/src/lib.rs `trace_dda` step for
+// step: same integer grid, same float32 step math, same escape rule
+// (leaving the grid volume = ray escaped to the sky = lit).
+//
+// Layout matches the CPU reference: index = (z * size_y + y) * size_x + x.
+// Output: 1 = lit (no opaque voxel within max_dist), 0 = shadowed.
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) readonly buffer Occ { uint occ[]; } occupancy;
+layout(set = 0, binding = 1) writeonly buffer Out { uint lit[]; } output_lit;
+
+layout(push_constant) uniform Push {
+    vec3 sun_dir;
+    float max_dist;        // bytes 0..16
+    vec3 bounds_min;
+    float pad0;            // bytes 16..32
+    vec3 bounds_extent;
+    float pad1;            // bytes 32..48
+    ivec3 grid_size;
+    uint width;            // bytes 48..64
+    uint height;
+    uint pad2;
+    uint pad3;
+    uint pad4;             // bytes 64..80
+} pc;
+
+void main() {
+    uint px = gl_GlobalInvocationID.x;
+    uint py = gl_GlobalInvocationID.y;
+    if (px >= pc.width || py >= pc.height) return;
+
+    // Same sample-point formula as sun_shadow_samples(): centre of a
+    // 1/4-resolution cell projected onto the y = bounds_min.y + 0.5 plane.
+    vec2 uv = (vec2(float(px), float(py)) + 0.5) / vec2(float(pc.width), float(pc.height));
+    vec3 p = vec3(
+        pc.bounds_min.x + uv.x * pc.bounds_extent.x,
+        pc.bounds_min.y + 0.5,
+        pc.bounds_min.z + uv.y * pc.bounds_extent.z);
+
+    vec3 d = normalize(pc.sun_dir);
+    vec3 origin = p + d * 0.01;
+
+    ivec3 size = pc.grid_size;
+    ivec3 voxel = ivec3(floor(origin));
+    uint result = 1u;
+
+    bool inside = all(greaterThanEqual(voxel, ivec3(0))) && all(lessThan(voxel, size));
+    if (inside && occupancy.occ[uint((voxel.z * size.y + voxel.y) * size.x + voxel.x)] != 0u) {
+        result = 0u;
+    } else {
+        ivec3 step_v = ivec3(sign(d));
+        vec3 t_max = vec3(1e30);
+        vec3 t_delta = vec3(1e30);
+        if (d.x != 0.0) {
+            float b = step_v.x > 0 ? float(voxel.x + 1) : float(voxel.x);
+            t_max.x = (b - origin.x) / d.x;
+            t_delta.x = abs(float(step_v.x) / d.x);
+        }
+        if (d.y != 0.0) {
+            float b = step_v.y > 0 ? float(voxel.y + 1) : float(voxel.y);
+            t_max.y = (b - origin.y) / d.y;
+            t_delta.y = abs(float(step_v.y) / d.y);
+        }
+        if (d.z != 0.0) {
+            float b = step_v.z > 0 ? float(voxel.z + 1) : float(voxel.z);
+            t_max.z = (b - origin.z) / d.z;
+            t_delta.z = abs(float(step_v.z) / d.z);
+        }
+        for (int i = 0; i < 4096; i++) {
+            float t;
+            int axis;
+            if (t_max.x <= t_max.y && t_max.x <= t_max.z) {
+                axis = 0; t = t_max.x;
+            } else if (t_max.y <= t_max.z) {
+                axis = 1; t = t_max.y;
+            } else {
+                axis = 2; t = t_max.z;
+            }
+            if (!(t <= pc.max_dist)) break; // also breaks on inf/nan escape
+            if (axis == 0) {
+                voxel.x += step_v.x; t_max.x += t_delta.x;
+            } else if (axis == 1) {
+                voxel.y += step_v.y; t_max.y += t_delta.y;
+            } else {
+                voxel.z += step_v.z; t_max.z += t_delta.z;
+            }
+            // Leaving the volume = escaped to the sky: lit.
+            if (any(lessThan(voxel, ivec3(0))) || any(greaterThanEqual(voxel, size))) break;
+            if (occupancy.occ[uint((voxel.z * size.y + voxel.y) * size.x + voxel.x)] != 0u) {
+                result = 0u;
+                break;
+            }
+        }
+    }
+    output_lit.lit[py * pc.width + px] = result;
+}

@@ -1,0 +1,113 @@
+// Horizon Launcher M3 prototype (original code, MIT), AgX tone mapping ported
+// from google/filament (Apache-2.0) `filament/src/ToneMapper.cpp`:
+// AgXInsetMatrix/AgXOutsetMatrixInv, AgxMinEv/AgxMaxEv and the polynomial
+// contrast approximation (Filament's attribution: Blender's AgX LUT generator,
+// EaryChow/AgX_LUT_Gen, and iolite-engine's minimal AgX article). See
+// third_party/filament/LICENSE and THIRD_PARTY_NOTICES.
+//
+// Also applies exposure (filament/src/Exposure.cpp EV100 model), Dual-Kawase
+// bloom, a light vignette and film grain, then writes the final 8-bit image.
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D uHdr;
+layout(set = 0, binding = 1) uniform sampler2D uBloom;
+layout(set = 0, binding = 2) buffer Exposure { vec4 values; } exposure;
+layout(set = 0, binding = 3, rgba8) writeonly uniform image2D uOutput;
+layout(set = 0, binding = 4) uniform sampler2D uSsr;
+layout(set = 0, binding = 5) uniform sampler2D uVoxel;
+layout(set = 0, binding = 6) uniform sampler2D uScene;
+layout(set = 0, binding = 7) uniform sampler2D uNormal;
+
+layout(push_constant) uniform Push {
+    ivec2 size;
+    float bloom_strength;
+    float vignette;
+    float grain;
+    float frame;
+    float exposure_bias;
+    float debug; // 0 = final, 1 = ssr, 2 = voxel, 3 = scene, 4 = normal
+} pc;
+
+const mat3 AgXInsetMatrix = mat3(
+    0.856627153315983, 0.137318972929847, 0.11189821299995,
+    0.0951212405381588, 0.761241990602591, 0.0767994186031903,
+    0.0482516061458583, 0.101439036467562, 0.811302368396859);
+const mat3 AgXOutsetMatrixInv = mat3(
+    0.899796955911611, 0.11142098895748, 0.11142098895748,
+    0.0871996192028351, 0.875575586156966, 0.0871996192028349,
+    0.013003424885555, 0.0130034248855548, 0.801379391839686);
+// inverse(AgXOutsetMatrixInv), precomputed (GLSL cannot fold inverse() in a
+// constant initializer). Column-major like the source matrices above.
+const mat3 AgXOutsetMatrix = mat3(
+    1.12710058181444, -0.110606643096603, -0.0164939387178346,
+    -0.141329763498438, 1.15782370221627, -0.0164939387178343,
+    -0.141329763498438, -0.110606643096603, 1.25193640659504);
+const float AgxMinEv = -12.47393;
+const float AgxMaxEv = 4.026069;
+
+vec3 agx_default_contrast_approx(vec3 x) {
+    vec3 x2 = x * x;
+    vec3 x4 = x2 * x2;
+    vec3 x6 = x4 * x2;
+    return -17.86 * x6 * x + 78.01 * x6 - 126.7 * x4 * x + 92.06 * x4
+        - 28.72 * x2 * x + 4.361 * x2 - 0.1718 * x + 0.002857;
+}
+
+vec3 agx(vec3 v) {
+    v = max(vec3(0.0), v);
+    v = AgXInsetMatrix * v;
+    v = max(v, vec3(1e-10));
+    v = log2(v);
+    v = (v - AgxMinEv) / (AgxMaxEv - AgxMinEv);
+    v = clamp(v, 0.0, 1.0);
+    v = agx_default_contrast_approx(v);
+    v = AgXOutsetMatrix * v;
+    return pow(max(vec3(0.0), v), vec3(2.2));
+}
+
+float hash12(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(px, pc.size))) return;
+    vec2 uv = (vec2(px) + 0.5) / vec2(pc.size);
+
+    vec3 hdr = textureLod(uHdr, uv, 0.0).rgb;
+    vec3 bloom = textureLod(uBloom, uv, 0.0).rgb;
+    hdr += bloom * pc.bloom_strength;
+
+    if (pc.debug > 0.5) {
+        vec3 dbg;
+        if (pc.debug < 1.5) {
+            dbg = textureLod(uSsr, uv, 0.0).rgb;
+        } else if (pc.debug < 2.5) {
+            dbg = textureLod(uVoxel, uv, 0.0).rgb;
+        } else if (pc.debug < 3.5) {
+            dbg = textureLod(uScene, uv, 0.0).rgb;
+        } else if (pc.debug < 4.5) {
+            dbg = textureLod(uNormal, uv, 0.0).xyz * 0.5 + 0.5;
+        } else if (pc.debug < 5.5) {
+            dbg = vec3(textureLod(uVoxel, uv, 0.0).a);
+        } else {
+            dbg = vec3(textureLod(uSsr, uv, 0.0).a);
+        }
+        imageStore(uOutput, px, vec4(clamp(dbg, 0.0, 1.0), 1.0));
+        return;
+    }
+
+    float exp_value = exposure.values.w;
+    vec3 color = agx(hdr * exp_value * pc.exposure_bias);
+
+    vec2 d = uv - 0.5;
+    float vig = 1.0 - pc.vignette * dot(d, d) * 1.8;
+    color *= clamp(vig, 0.0, 1.0);
+    color += (hash12(uv * vec2(pc.size) + pc.frame) - 0.5) * pc.grain;
+
+    imageStore(uOutput, px, vec4(clamp(color, 0.0, 1.0), 1.0));
+}

@@ -1,0 +1,33 @@
+// Horizon Launcher M3 prototype (original code, MIT), after Granite's
+// assets/shaders/post/bloom_upsample.comp (MIT, Themaister/Granite): 9-tap tent
+// upsample accumulated into the next larger mip. See third_party/granite.
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D uSrc;
+layout(set = 0, binding = 1, rgba16f) uniform image2D uOutput;
+
+layout(push_constant) uniform Push {
+    ivec2 dst_size;
+    ivec2 src_size;
+} pc;
+
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(px, pc.dst_size))) return;
+    vec2 uv = (vec2(px) + 0.5) / vec2(pc.dst_size);
+    vec2 texel = 1.0 / vec2(pc.src_size);
+
+    vec4 value = 0.25 * textureLod(uSrc, uv, 0.0);
+    value += 0.0625 * textureLod(uSrc, uv + vec2(-0.875, +0.875) * texel, 0.0);
+    value += 0.1250 * textureLod(uSrc, uv + vec2(+0.000, +0.875) * texel, 0.0);
+    value += 0.0625 * textureLod(uSrc, uv + vec2(+0.875, +0.875) * texel, 0.0);
+    value += 0.1250 * textureLod(uSrc, uv + vec2(-0.875, +0.000) * texel, 0.0);
+    value += 0.1250 * textureLod(uSrc, uv + vec2(+0.875, +0.000) * texel, 0.0);
+    value += 0.0625 * textureLod(uSrc, uv + vec2(-0.875, -0.875) * texel, 0.0);
+    value += 0.1250 * textureLod(uSrc, uv + vec2(+0.000, -0.875) * texel, 0.0);
+    value += 0.0625 * textureLod(uSrc, uv + vec2(+0.875, -0.875) * texel, 0.0);
+    vec4 history = imageLoad(uOutput, px);
+    imageStore(uOutput, px, history + value);
+}

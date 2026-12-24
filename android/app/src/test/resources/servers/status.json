@@ -1,0 +1,6 @@
+{
+  "version": {"name": "Horizon 26.3", "protocol": 777},
+  "players": {"max": 20, "online": 3, "sample": [{"name": "Alex", "id": "00000000-0000-0000-0000-000000000000"}]},
+  "description": {"text": "Hello ", "extra": [{"text": "world"}, {"text": "!"}]},
+  "favicon": "data:image/png;base64,iVBORw0KGgo="
+}

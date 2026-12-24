@@ -1,0 +1,35 @@
+{
+  "servers": [
+    {
+      "slug": "craft-land",
+      "name": "Craft Land",
+      "address": "play.craft-land.example",
+      "port": 25566,
+      "version": "26.3",
+      "players": {"online": 42, "max": 200},
+      "description": "Survival and creative",
+      "tags": ["survival", "creative"],
+      "votes": 120
+    },
+    {
+      "slug": "skyblock-home",
+      "name": "SkyBlock Home",
+      "address": "sky.example.org:25565",
+      "version": "26.3.1",
+      "players": 7,
+      "max_players": 50,
+      "motd": "SkyBlock only",
+      "favicon": "data:image/png;base64,iVBORw0KGgo="
+    },
+    {
+      "slug": "bad-address",
+      "name": "Broken",
+      "address": "http://not-an-address/evil"
+    },
+    {
+      "slug": "craft-land",
+      "name": "Craft Land duplicate",
+      "address": "play.craft-land.example:25566"
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+<resources>
+    <style name="AppTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:colorAccent">#FF5B1F</item>
+        <item name="android:windowBackground">#08090C</item>
+    </style>
+
+    <style name="TrendsTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:colorAccent">#FF5B1F</item>
+        <item name="android:windowBackground">#08090C</item>
+        <item name="android:windowFullscreen">true</item>
+    </style>
+</resources>

@@ -1,0 +1,8 @@
+{
+  "v": 1,
+  "servers": [
+    {"id": "play-example", "name": "Play Example", "address": "play.example.org:25565", "addedAt": 1234},
+    {"id": "bad", "name": "Bad", "address": "../etc/passwd"},
+    {"id": "sky", "name": "Sky", "address": "SKY.EXAMPLE.ORG", "addedAt": 0}
+  ]
+}

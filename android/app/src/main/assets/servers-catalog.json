@@ -1,0 +1,5 @@
+{
+  "v": 1,
+  "note": "Horizon self-serve server catalog. Empty until entries are published; an app-private files/servers/servers-catalog.json can override it at runtime.",
+  "servers": []
+}

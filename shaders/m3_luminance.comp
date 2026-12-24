@@ -1,0 +1,63 @@
+// Horizon Launcher M3 prototype (original code, MIT), after Granite's
+// assets/shaders/post/luminance.comp (MIT, Themaister/Granite): workgroup
+// reduction of log2 luminance with temporal adaptation of the exposure.
+// See third_party/granite and THIRD_PARTY_NOTICES.
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D uHdr;
+layout(set = 0, binding = 1) buffer Exposure {
+    vec4 values; // x avg log luminance, y avg linear, z inv linear, w exposure
+} exposure;
+
+layout(push_constant) uniform Push {
+    ivec2 size;
+    float lerp;
+    float min_log;
+    float max_log;
+} pc;
+
+shared float shared_log[64];
+
+void main() {
+    ivec2 local = ivec2(gl_LocalInvocationID.xy);
+    int iter_x = (pc.size.x + 7) >> 3;
+    int iter_y = (pc.size.y + 7) >> 3;
+    vec2 inv_size = 1.0 / vec2(pc.size);
+    float total = 0.0;
+    for (int y = 0; y < iter_y; y++) {
+        for (int x = 0; x < iter_x; x++) {
+            ivec2 sx = ivec2(x * 8 + local.x, y * 8 + local.y);
+            if (all(lessThan(sx, pc.size))) {
+                vec3 c = textureLod(uHdr, (vec2(sx) + 0.5) * inv_size, 0.0).rgb;
+                float lum = max(dot(c, vec3(0.2126, 0.7152, 0.0722)), 1e-6);
+                total += log2(lum);
+            }
+        }
+    }
+    shared_log[gl_LocalInvocationIndex] = total;
+
+#define STEP(i) \
+    memoryBarrierShared(); \
+    barrier(); \
+    if (gl_LocalInvocationIndex < uint(i)) \
+        shared_log[gl_LocalInvocationIndex] += shared_log[gl_LocalInvocationIndex + uint(i)]
+
+    STEP(32);
+    STEP(16);
+    STEP(8);
+    STEP(4);
+    STEP(2);
+    STEP(1);
+    barrier();
+
+    if (gl_LocalInvocationIndex == 0u) {
+        float loglum = shared_log[0] / (float(pc.size.x) * float(pc.size.y));
+        loglum = clamp(loglum, pc.min_log, pc.max_log);
+        float new_log = mix(exposure.values.x, loglum, pc.lerp);
+        float avg_linear = exp2(new_log);
+        float inv_linear = exp2(-new_log);
+        exposure.values = vec4(new_log, avg_linear, inv_linear, 0.18 * inv_linear);
+    }
+}

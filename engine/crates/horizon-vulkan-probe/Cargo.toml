@@ -1,0 +1,16 @@
+[package]
+name = "horizon-vulkan-probe"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "M1b probe: raw Vulkan (ash) device caps + compute 3D DDA shadow trace"
+build = "build.rs"
+
+[dependencies]
+ash = { version = "0.38", default-features = false, features = ["std", "debug", "linked"] }
+horizon-voxel-probe = { path = "../horizon-voxel-probe" }
+
+[profile.release]
+debug = false
+
+[workspace]
