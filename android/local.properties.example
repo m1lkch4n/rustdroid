@@ -1,0 +1,5 @@
+# Copy to local.properties (ignored by git); set the actual SDK path and
+# values from the Entra app registration. These placeholders do not enable auth.
+sdk.dir=/absolute/path/to/Android/Sdk
+HORIZON_MS_CLIENT_ID=00000000-0000-0000-0000-000000000000
+HORIZON_MS_REDIRECT_SIGNATURE=REPLACE_WITH_BASE64_SIGNATURE_HASH

@@ -1,0 +1,13 @@
+[package]
+name = "horizon-voxel-probe"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "M1 probe: voxel occupancy grid + 3D DDA sun-shadow tracing (CPU reference, no GPU deps)"
+
+[dependencies]
+
+[profile.release]
+debug = false
+
+[workspace]

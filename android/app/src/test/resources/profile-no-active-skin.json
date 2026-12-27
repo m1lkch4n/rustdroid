@@ -1,0 +1,19 @@
+{
+  "id": "fedcba9876543210fedcba9876543210",
+  "name": "NoActiveSkin",
+  "skins": [
+    {
+      "id": "inactive-skin",
+      "state": "INACTIVE",
+      "url": "https://textures.minecraft.net/texture/inactive",
+      "variant": "wide"
+    }
+  ],
+  "capes": [
+    {
+      "id": "external-cape",
+      "state": "ACTIVE",
+      "url": "http://example.invalid/cape.png"
+    }
+  ]
+}

@@ -1,0 +1,27 @@
+// Horizon Launcher M3 prototype (original code, MIT).
+// Hi-Z min-depth pyramid build: one dispatch per mip level. Level 0 copies the
+// view-space depth buffer, level i is a 2x2 min reduction of level i-1.
+// The traversal that consumes this pyramid (m3_ssr_trace.comp) is adapted from
+// Granite's ffx-sssr Hi-Z trace (MIT, see third_party/granite).
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D uSrc;
+layout(set = 0, binding = 1, r32f) writeonly uniform image2D uDst;
+
+layout(push_constant) uniform Push {
+    ivec2 src_size;
+    ivec2 dst_size;
+} pc;
+
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(px, pc.dst_size))) return;
+    ivec2 base = px * 2;
+    float d0 = texelFetch(uSrc, min(base, pc.src_size - 1), 0).r;
+    float d1 = texelFetch(uSrc, min(base + ivec2(1, 0), pc.src_size - 1), 0).r;
+    float d2 = texelFetch(uSrc, min(base + ivec2(0, 1), pc.src_size - 1), 0).r;
+    float d3 = texelFetch(uSrc, min(base + ivec2(1, 1), pc.src_size - 1), 0).r;
+    imageStore(uDst, px, vec4(min(min(d0, d1), min(d2, d3))));
+}

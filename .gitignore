@@ -1,0 +1,34 @@
+# Dependencies / build output
+node_modules/
+dist/
+build/
+.gradle/
+.cxx/
+target/
+*.apk
+*.aab
+*.so
+*.o
+*.class
+
+# Local toolchains, SDK, NDK, secrets, signing
+local.properties
+*.jks
+*.keystore
+*.p12
+.env
+.env.*
+.gradle-local/
+android-sdk/
+android-ndk/
+
+# Project snapshots and logs
+*.bak-*
+*.log
+prototype/screenshots/
+*.tmp
+.DS_Store
+Thumbs.db
+
+# Engine local build/staging output (vendored fork)
+engine/.local/
