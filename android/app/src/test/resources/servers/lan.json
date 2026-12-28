@@ -1,0 +1,8 @@
+{
+  "packets": [
+    "[MOTD]\u00a7aSurvival\u00a7r World[/MOTD][AD]25565[/AD]",
+    "[MOTD]Second World[/MOTD][AD]12345[/AD]",
+    "[MOTD]No address[/MOTD]",
+    "garbage"
+  ]
+}

@@ -1,0 +1,69 @@
+// Horizon Launcher M3 prototype (original code, MIT).
+// Composite: Fresnel-weighted mix of Hi-Z SSR and the voxel-DDA fallback, with
+// a roughness-driven blur on the half-resolution reflection buffers, added to
+// the shaded scene colour. Output is linear HDR (rgba16f).
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D uAlbedo;
+layout(set = 0, binding = 1) uniform sampler2D uNormal;
+layout(set = 0, binding = 2) uniform sampler2D uPosition;
+layout(set = 0, binding = 3) uniform sampler2D uColor;
+layout(set = 0, binding = 4) uniform sampler2D uSsr;
+layout(set = 0, binding = 5) uniform sampler2D uVoxel;
+layout(set = 0, binding = 6, rgba16f) writeonly uniform image2D uOutput;
+
+layout(push_constant) uniform Push {
+    ivec4 size_flags; // xy size, z reflections enabled, w frame
+    vec4 params;      // x strength, y blur scale, z exposure bias, w pad
+    vec4 cam_pos;     // xyz camera position
+} pc;
+
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = pc.size_flags.xy;
+    if (any(greaterThanEqual(px, size))) return;
+    vec2 uv = (vec2(px) + 0.5) / vec2(size);
+
+    vec4 albedo_rough = textureLod(uAlbedo, uv, 0.0);
+    vec4 normal_metal = textureLod(uNormal, uv, 0.0);
+    vec3 world = textureLod(uPosition, uv, 0.0).xyz;
+    vec3 base = textureLod(uColor, uv, 0.0).rgb;
+    float roughness = albedo_rough.a;
+    vec3 n = normal_metal.xyz;
+    float metallic = normal_metal.w;
+
+    vec3 refl = vec3(0.0);
+    if (pc.size_flags.z != 0 && dot(n, n) > 0.5) {
+        vec2 texel = 1.0 / vec2(size * 0.5);
+        float radius = (0.5 + roughness * pc.params.y) * 2.0;
+        vec4 ssr = vec4(0.0);
+        vec4 vox = vec4(0.0);
+        float wsum = 0.0;
+        const vec2 offsets[5] = vec2[](
+            vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(-1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, -1.0));
+        for (int i = 0; i < 5; i++) {
+            vec2 o = offsets[i] * texel * radius;
+            float w = i == 0 ? 2.0 : 1.0;
+            vec4 s = textureLod(uSsr, uv + o, 0.0);
+            vec4 v = textureLod(uVoxel, uv + o, 0.0);
+            ssr += s * w;
+            vox += v * w;
+            wsum += w;
+        }
+        ssr /= wsum;
+        vox /= wsum;
+        float conf = clamp(ssr.a, 0.0, 1.0);
+        vec3 fallback = vox.rgb;
+        refl = mix(fallback, ssr.rgb, conf);
+    }
+
+    vec3 view_dir = normalize(pc.cam_pos.xyz - world);
+    vec3 f0 = mix(vec3(0.04), albedo_rough.rgb, metallic);
+    float n_dot_v = clamp(dot(n, view_dir), 0.0, 1.0);
+    vec3 fresnel = f0 + (1.0 - f0) * pow(1.0 - n_dot_v, 5.0);
+    float gloss = clamp(1.0 - roughness, 0.0, 1.0);
+    vec3 hdr = base + refl * fresnel * (0.25 + 0.75 * gloss * gloss) * pc.params.x;
+    imageStore(uOutput, px, vec4(hdr, 1.0));
+}

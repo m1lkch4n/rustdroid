@@ -1,0 +1,160 @@
+// Horizon Launcher M3 prototype (original code, MIT).
+// Screen-space reflection trace at half resolution over the Hi-Z pyramid built
+// by m3_hiz_build.comp. The Hi-Z cell walk is adapted from the algorithm in
+// Themaister/Granite assets/shaders/post/ffx-sssr (MIT; itself a Vulkan port of
+// AMD FidelityFX SSSR). See third_party/granite and THIRD_PARTY_NOTICES.
+//
+// Output (half res): rgb = reflected scene colour, a = confidence (0 = miss).
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D uHiz;
+layout(set = 0, binding = 1) uniform sampler2D uDepth;
+layout(set = 0, binding = 2) uniform sampler2D uNormal;
+layout(set = 0, binding = 3) uniform sampler2D uPosition;
+layout(set = 0, binding = 4) uniform sampler2D uColor;
+layout(set = 0, binding = 5, rgba16f) writeonly uniform image2D uOutput;
+layout(set = 0, binding = 6) uniform sampler2D uAlbedo;
+
+layout(push_constant) uniform Push {
+    vec4 cam_pos_tan;   // xyz position, w tan(fov/2)
+    vec4 cam_forward;   // xyz forward, w aspect
+    vec4 cam_right;
+    vec4 cam_up;
+    ivec4 full_maxlod_steps; // xy full-res size, z max Hi-Z lod, w iteration budget
+    vec4 params;             // x thickness, y max ray distance, z roughness cutoff, w frame
+} pc;
+
+vec2 project_point(vec3 p, out float view_z) {
+    vec3 rel = p - pc.cam_pos_tan.xyz;
+    view_z = dot(rel, pc.cam_forward.xyz);
+    if (view_z <= 0.02) return vec2(-1.0);
+    float tan_half = pc.cam_pos_tan.w;
+    float aspect = pc.cam_forward.w;
+    vec2 ndc = vec2(
+        dot(rel, pc.cam_right.xyz) / (view_z * tan_half * aspect),
+        dot(rel, pc.cam_up.xyz) / (view_z * tan_half));
+    return ndc * 0.5 + 0.5;
+}
+
+float hash12(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+bool trace_hiz(vec2 uv0, vec2 uv1, float z0, float z1, out vec2 hit_uv) {
+    vec2 res = vec2(pc.full_maxlod_steps.xy);
+    vec2 p = uv0 * res;
+    vec2 p_end = uv1 * res;
+    vec2 seg = p_end - p;
+    float len = max(abs(seg.x), abs(seg.y));
+    if (len < 1.0) return false;
+    vec2 dir = seg / len;
+    float seg_len_sq = max(dot(seg, seg), 1e-4);
+    int max_level = pc.full_maxlod_steps.z;
+    float walked = 0.0;
+    int level = 0;
+    for (int iter = 0; iter < pc.full_maxlod_steps.w; iter++) {
+        if (walked >= len) break;
+        float cell = float(1 << level);
+        vec2 center = (floor(p / cell) + 0.5) * cell;
+        float t = clamp(dot(center - uv0 * res, seg) / seg_len_sq, 0.0, 1.0);
+        float rayz = mix(z0, z1, t);
+        float hz = textureLod(uHiz, center / res, float(level)).r;
+        if (rayz > hz + 0.02) {
+            if (level == 0) {
+                float scene_z = textureLod(uDepth, center / res, 0.0).r;
+                if (scene_z < 900.0 && rayz > scene_z && rayz - scene_z < pc.params.x) {
+                    hit_uv = center / res;
+                    return true;
+                }
+                p += dir;
+                walked += 1.0;
+            } else {
+                level -= 1;
+            }
+        } else {
+            p += dir * cell;
+            walked += cell;
+            level = min(level + 1, max_level);
+        }
+    }
+    return false;
+}
+
+void main() {
+    ivec2 hp = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 hsize = imageSize(uOutput);
+    if (any(greaterThanEqual(hp, hsize))) return;
+    ivec2 full = pc.full_maxlod_steps.xy;
+    ivec2 fp = clamp(hp * 2, ivec2(0), full - 1);
+    vec2 uv = (vec2(fp) + 0.5) / vec2(full);
+
+    vec4 normal_metal = textureLod(uNormal, uv, 0.0);
+    vec3 n = normal_metal.xyz;
+    float roughness = textureLod(uAlbedo, uv, 0.0).a;
+    float depth = textureLod(uDepth, uv, 0.0).r;
+    vec4 pos_mat = textureLod(uPosition, uv, 0.0);
+    if (depth >= 900.0 || dot(n, n) < 0.5 || roughness > pc.params.z) {
+        imageStore(uOutput, hp, vec4(0.0));
+        return;
+    }
+    vec3 world = pos_mat.xyz;
+
+    vec3 view = normalize(world - pc.cam_pos_tan.xyz);
+    vec3 refl = reflect(view, n);
+
+    // Roughness jitter: perturb the reflection direction in the tangent plane.
+    float jitter = 0.35 * fract(sin(dot(vec2(hp) + pc.params.w, vec2(12.9898, 78.233))) * 43758.5453);
+    vec3 tangent = normalize(cross(abs(n.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0), n));
+    vec3 bitangent = cross(n, tangent);
+    float r1 = hash12(vec2(hp) + pc.params.w) - 0.5;
+    float r2 = hash12(vec2(hp).yx + 17.0 + pc.params.w) - 0.5;
+    refl = normalize(refl + (tangent * r1 + bitangent * r2) * jitter);
+
+    vec3 p0 = world + n * 0.04;
+    float z0 = dot(p0 - pc.cam_pos_tan.xyz, pc.cam_forward.xyz);
+    float dz = dot(refl, pc.cam_forward.xyz);
+    float max_dist = pc.params.y;
+    if (dz < -1e-4) {
+        max_dist = min(max_dist, (0.05 - z0) / dz);
+    }
+    if (max_dist <= 0.0) {
+        imageStore(uOutput, hp, vec4(0.0));
+        return;
+    }
+    vec3 p1 = p0 + refl * max_dist;
+    float z1_raw;
+    vec2 uv0 = project_point(p0, z0);
+    vec2 uv1 = project_point(p1, z1_raw);
+    if (uv0.x < 0.0 || uv1.x < 0.0) {
+        imageStore(uOutput, hp, vec4(0.0));
+        return;
+    }
+    float z1 = z1_raw;
+    vec2 delta = uv1 - uv0;
+    float scale = 1.0;
+    if (delta.x != 0.0) {
+        float edge = delta.x > 0.0 ? 1.0 : 0.0;
+        scale = min(scale, (edge - uv0.x) / delta.x);
+    }
+    if (delta.y != 0.0) {
+        float edge = delta.y > 0.0 ? 1.0 : 0.0;
+        scale = min(scale, (edge - uv0.y) / delta.y);
+    }
+    scale = clamp(scale, 0.0, 1.0);
+    uv1 = uv0 + delta * scale;
+    z1 = mix(z0, z1, scale);
+
+    vec2 hit_uv;
+    if (!trace_hiz(uv0, uv1, z0, z1, hit_uv)) {
+        imageStore(uOutput, hp, vec4(0.0));
+        return;
+    }
+    vec3 color = textureLod(uColor, hit_uv, 0.0).rgb;
+    float edge = smoothstep(0.0, 0.10, min(min(hit_uv.x, 1.0 - hit_uv.x), min(hit_uv.y, 1.0 - hit_uv.y)));
+    float confidence = edge;
+    imageStore(uOutput, hp, vec4(color, confidence));
+}
